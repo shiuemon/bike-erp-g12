@@ -7,13 +7,13 @@
 <link rel="stylesheet" href="style.css">
 <!--
 =====================================================================
-  接單管理（orders.html）
+  接單管理（order.html）
   ---------------------------------------------------------------
   集合名稱：orders｜文件編號：訂單編號（例如 ORD-202612-001）
   關聯集合：customers（客戶主檔）、products（產品主檔）
   欄位：orderNo 訂單編號、customerCode 客戶編號、customerName 客戶名稱、
         deliveryDate 交期、status 狀態（draft/confirmed/producing/shipped/closed）、
-        items 明細陣列 [{ code, name, unit, price, qty, subtotal, stock }],
+        items 明細陣列 [{ code, name, unit, price, qty, subtotal }],
         totalAmount 總金額、note 備註
   權限：admin、sales 可以進來；只有 admin 可以刪除
 =====================================================================
@@ -148,7 +148,6 @@ import {
   showMsg, esc, errorText, hasRole
 } from "./common.js";
 
-// 1. 頁面守門員：管理者與業務可進入
 await requirePage({ roles: ["admin", "sales"] });
 
 const STATUS_MAP = {
@@ -168,7 +167,6 @@ let editingOrderNo = null;
 const $ = id => document.getElementById(id);
 const num = id => Number($(id).value || 0);
 
-// 2. 初始化下拉選單
 $("fStatus").innerHTML = Object.entries(STATUS_MAP)
   .map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
 $("qStatus").innerHTML = '<option value="">全部</option>' +
@@ -202,7 +200,6 @@ function syncProductPrice() {
 }
 $("pSelect").onchange = syncProductPrice;
 
-// 3. 自動產生訂單編號：ORD-YYYYMM-XXX
 function nextOrderNo() {
   const now = new Date();
   const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -215,7 +212,6 @@ function nextOrderNo() {
 }
 $("btnAutoNo").onclick = () => { $("fOrderNo").value = nextOrderNo(); };
 
-// 4. 明細操作
 function renderItems() {
   const tbody = $("itemList");
   if (!draftItems.length) {
@@ -265,153 +261,10 @@ $("btnAddItem").onclick = () => {
     existing.qty += qty;
     existing.price = price;
   } else {
-    draftItems.push({
-      code: prod.code,
-      name: prod.name,
-      unit: prod.unit || "個",
-      price,
-      qty
-    });
+    draftItems.push({ code: prod.code, name: prod.name, unit: prod.unit || "個", price, qty });
   }
   $("formMsg").className = "msg";
   renderItems();
 };
 
-// 5. 表單重設與儲存
-function resetForm() {
-  editingOrderNo = null;
-  draftItems = [];
-  $("formTitle").textContent = "新增訂單";
-  $("btnSave").textContent = "儲存訂單";
-  $("btnCancel").classList.add("hidden");
-  $("fOrderNo").disabled = false;
-  $("btnAutoNo").disabled = false;
-  $("fOrderNo").value = "";
-  $("fCustomer").value = "";
-  $("fDelivery").value = "";
-  $("fStatus").value = "draft";
-  $("fNote").value = "";
-  $("pSelect").value = "";
-  syncProductPrice();
-  renderItems();
-}
-$("btnCancel").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
-
-$("btnSave").onclick = async () => {
-  const orderNo = $("fOrderNo").value.trim().toUpperCase();
-  const customerCode = $("fCustomer").value;
-  const cust = customers.find(c => c.code === customerCode);
-  const deliveryDate = $("fDelivery").value;
-  const status = $("fStatus").value;
-  const note = $("fNote").value.trim();
-
-  if (!orderNo) return showMsg("formMsg", "請輸入或自動產生訂單編號", "err");
-  if (!/^[A-Z0-9-]+$/.test(orderNo)) return showMsg("formMsg", "訂單編號只能用英文、數字和「-」", "err");
-  if (!cust) return showMsg("formMsg", "請選擇客戶", "err");
-  if (!draftItems.length) return showMsg("formMsg", "請至少加入一筆產品明細", "err");
-
-  const items = draftItems.map(it => ({
-    ...it,
-    subtotal: Number(it.price || 0) * Number(it.qty || 0)
-  }));
-  const totalAmount = items.reduce((sum, it) => sum + it.subtotal, 0);
-
-  const hasShortage = items.some(it => {
-    const prod = products.find(p => p.code === it.code);
-    return prod && Number(it.qty || 0) > Number(prod.stock || 0);
-  });
-  if (hasShortage && !confirm("部分明細超過現有庫存，確定要儲存訂單嗎？")) return;
-
-  try {
-    if (!editingOrderNo && await getData("orders", orderNo)) {
-      return showMsg("formMsg", `訂單編號 ${orderNo} 已存在，請換一個或按清單的「修改」`, "err");
-    }
-    await setData("orders", orderNo, {
-      orderNo,
-      customerCode: cust.code,
-      customerName: cust.name,
-      deliveryDate,
-      status,
-      items,
-      totalAmount,
-      note
-    });
-    showMsg("formMsg", (editingOrderNo ? "已修改訂單 " : "已建立訂單 ") + orderNo, "ok");
-    resetForm();
-    await loadOrders();
-  } catch (err) {
-    showMsg("formMsg", errorText(err), "err");
-  }
-};
-
-function startEdit(orderNo) {
-  const o = orders.find(x => (x.orderNo || x.id) === orderNo);
-  if (!o) return;
-  editingOrderNo = orderNo;
-  draftItems = Array.isArray(o.items) ? o.items.map(it => ({ ...it })) : [];
-
-  $("formTitle").textContent = "修改訂單：" + orderNo;
-  $("btnSave").textContent = "儲存修改";
-  $("btnCancel").classList.remove("hidden");
-  $("fOrderNo").value = orderNo;
-  $("fOrderNo").disabled = true;
-  $("btnAutoNo").disabled = true;
-  $("fCustomer").value = o.customerCode || "";
-  $("fDelivery").value = o.deliveryDate || "";
-  $("fStatus").value = o.status || "draft";
-  $("fNote").value = o.note || "";
-  $("formMsg").className = "msg";
-  renderItems();
-  window.scrollTo({ top: 0, behavior: "smooth" });
-}
-
-// 6. 讀取、篩選、統計與渲染
-async function loadBase() {
-  try {
-    [customers, products] = await Promise.all([
-      listData("customers", "code"),
-      listData("products", "code")
-    ]);
-    renderCustomerSelects();
-    renderProductSelect();
-    renderItems();
-  } catch (err) {
-    showMsg("formMsg", errorText(err), "err");
-  }
-}
-
-async function loadOrders() {
-  try {
-    orders = await listData("orders", "orderNo");
-    orders.sort((a, b) => String(b.orderNo || b.id).localeCompare(String(a.orderNo || a.id)));
-    render();
-  } catch (err) {
-    showMsg("listMsg", errorText(err), "err");
-  }
-}
-
-function filteredOrders() {
-  const st = $("qStatus").value;
-  const cust = $("qCustomer").value;
-  const text = $("qText").value.trim().toLowerCase();
-  return orders.filter(o => {
-    const itemsText = (o.items || []).map(i => `${i.code} ${i.name}`).join(" ");
-    return (!st || (o.status || "draft") === st) &&
-      (!cust || o.customerCode === cust) &&
-      (!text || `${o.orderNo || o.id} ${o.customerCode} ${o.customerName} ${itemsText}`.toLowerCase().includes(text));
-  });
-}
-
-function render() {
-  const curStatus = $("qStatus").value;
-  $("summary").innerHTML =
-    `<button data-st="" class="${curStatus === "" ? "on" : ""}">全部訂單<b>${orders.length}</b></button>` +
-    Object.entries(STATUS_MAP).map(([k, v]) =>
-      `<button data-st="${k}" class="${curStatus === k ? "on" : ""}">${esc(v.label)}<b>${orders.filter(o => (o.status || "draft") === k).length}</b></button>`
-    ).join("");
-  document.querySelectorAll("#summary [data-st]").forEach(b => {
-    b.onclick = () => { $("qStatus").value = b.dataset.st; render(); };
-  });
-
-  const rows = filteredOrders();
-  const sumAmount = rows.reduce((s, o) => s + Number(
+function resetForm()
