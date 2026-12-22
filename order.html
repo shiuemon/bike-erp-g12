@@ -267,4 +267,213 @@ $("btnAddItem").onclick = () => {
   renderItems();
 };
 
-function resetForm()
+function resetForm() {
+  editingOrderNo = null;
+  draftItems = [];
+  $("formTitle").textContent = "新增訂單";
+  $("btnSave").textContent = "儲存訂單";
+  $("btnCancel").classList.add("hidden");
+  $("fOrderNo").disabled = false;
+  $("btnAutoNo").disabled = false;
+  $("fOrderNo").value = "";
+  $("fCustomer").value = "";
+  $("fDelivery").value = "";
+  $("fStatus").value = "draft";
+  $("fNote").value = "";
+  $("pSelect").value = "";
+  syncProductPrice();
+  renderItems();
+}
+$("btnCancel").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+
+$("btnSave").onclick = async () => {
+  const orderNo = $("fOrderNo").value.trim().toUpperCase();
+  const customerCode = $("fCustomer").value;
+  const cust = customers.find(c => c.code === customerCode);
+  const deliveryDate = $("fDelivery").value;
+  const status = $("fStatus").value;
+  const note = $("fNote").value.trim();
+
+  if (!orderNo) return showMsg("formMsg", "請輸入或自動產生訂單編號", "err");
+  if (!/^[A-Z0-9-]+$/.test(orderNo)) return showMsg("formMsg", "訂單編號只能用英文、數字和「-」", "err");
+  if (!cust) return showMsg("formMsg", "請選擇客戶", "err");
+  if (!draftItems.length) return showMsg("formMsg", "請至少加入一筆產品明細", "err");
+
+  const items = draftItems.map(it => ({ ...it, subtotal: Number(it.price || 0) * Number(it.qty || 0) }));
+  const totalAmount = items.reduce((sum, it) => sum + it.subtotal, 0);
+
+  const hasShortage = items.some(it => {
+    const prod = products.find(p => p.code === it.code);
+    return prod && Number(it.qty || 0) > Number(prod.stock || 0);
+  });
+  if (hasShortage && !confirm("部分明細超過現有庫存，確定要儲存訂單嗎？")) return;
+
+  try {
+    if (!editingOrderNo && await getData("orders", orderNo)) {
+      return showMsg("formMsg", `訂單編號 ${orderNo} 已存在，請換一個或按清單的「修改」`, "err");
+    }
+    await setData("orders", orderNo, {
+      orderNo, customerCode: cust.code, customerName: cust.name,
+      deliveryDate, status, items, totalAmount, note
+    });
+    showMsg("formMsg", (editingOrderNo ? "已修改訂單 " : "已建立訂單 ") + orderNo, "ok");
+    resetForm();
+    await loadOrders();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  }
+};
+
+function startEdit(orderNo) {
+  const o = orders.find(x => (x.orderNo || x.id) === orderNo);
+  if (!o) return;
+  editingOrderNo = orderNo;
+  draftItems = Array.isArray(o.items) ? o.items.map(it => ({ ...it })) : [];
+
+  $("formTitle").textContent = "修改訂單：" + orderNo;
+  $("btnSave").textContent = "儲存修改";
+  $("btnCancel").classList.remove("hidden");
+  $("fOrderNo").value = orderNo;
+  $("fOrderNo").disabled = true;
+  $("btnAutoNo").disabled = true;
+  $("fCustomer").value = o.customerCode || "";
+  $("fDelivery").value = o.deliveryDate || "";
+  $("fStatus").value = o.status || "draft";
+  $("fNote").value = o.note || "";
+  $("formMsg").className = "msg";
+  renderItems();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+async function loadBase() {
+  try {
+    [customers, products] = await Promise.all([
+      listData("customers", "code"),
+      listData("products", "code")
+    ]);
+    renderCustomerSelects();
+    renderProductSelect();
+    renderItems();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  }
+}
+
+async function loadOrders() {
+  try {
+    orders = await listData("orders", "orderNo");
+    orders.sort((a, b) => String(b.orderNo || b.id).localeCompare(String(a.orderNo || a.id)));
+    render();
+  } catch (err) {
+    showMsg("listMsg", errorText(err), "err");
+  }
+}
+
+function filteredOrders() {
+  const st = $("qStatus").value;
+  const cust = $("qCustomer").value;
+  const text = $("qText").value.trim().toLowerCase();
+  return orders.filter(o => {
+    const itemsText = (o.items || []).map(i => `${i.code} ${i.name}`).join(" ");
+    return (!st || (o.status || "draft") === st) &&
+      (!cust || o.customerCode === cust) &&
+      (!text || `${o.orderNo || o.id} ${o.customerCode} ${o.customerName} ${itemsText}`.toLowerCase().includes(text));
+  });
+}
+
+function render() {
+  const curStatus = $("qStatus").value;
+  $("summary").innerHTML =
+    `<button data-st="" class="${curStatus === "" ? "on" : ""}">全部訂單<b>${orders.length}</b></button>` +
+    Object.entries(STATUS_MAP).map(([k, v]) =>
+      `<button data-st="${k}" class="${curStatus === k ? "on" : ""}">${esc(v.label)}<b>${orders.filter(o => (o.status || "draft") === k).length}</b></button>`
+    ).join("");
+  document.querySelectorAll("#summary [data-st]").forEach(b => {
+    b.onclick = () => { $("qStatus").value = b.dataset.st; render(); };
+  });
+
+  const rows = filteredOrders();
+  const sumAmount = rows.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+  $("count").textContent = `共 ${rows.length} 筆｜合計 ${sumAmount.toLocaleString()} 元`;
+
+  const canDelete = hasRole("admin");
+  $("list").innerHTML = rows.map(o => {
+    const no = o.orderNo || o.id;
+    const st = STATUS_MAP[o.status] || STATUS_MAP.draft;
+    const summary = (o.items || []).map(i => `${i.code}×${i.qty}`).join("、");
+    const statusOpts = Object.entries(STATUS_MAP)
+      .map(([k, v]) => `<option value="${k}" ${(o.status || "draft") === k ? "selected" : ""}>${esc(v.label)}</option>`).join("");
+    return `<tr>
+      <td>${esc(no)}</td>
+      <td>${esc(o.customerCode)} ${esc(o.customerName)}</td>
+      <td>${esc(o.deliveryDate || "—")}</td>
+      <td>${esc(summary || "—")}</td>
+      <td class="num">${Number(o.totalAmount || 0).toLocaleString()}</td>
+      <td>
+        <span class="tag ${st.cls}">${esc(st.label)}</span>
+        <select data-st-sel="${esc(no)}" style="margin-top:4px;width:auto">${statusOpts}</select>
+      </td>
+      <td>${esc(o.updatedBy || o.createdBy || "")}</td>
+      <td><div class="actions">
+        <button class="small" data-edit="${esc(no)}">修改</button>
+        ${canDelete ? `<button class="small danger" data-del="${esc(no)}">刪除</button>` : ""}
+      </div></td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="8">沒有符合的訂單</td></tr>';
+
+  document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => startEdit(b.dataset.edit));
+  document.querySelectorAll("[data-st-sel]").forEach(sel => {
+    sel.onchange = async () => {
+      const no = sel.dataset.stSel;
+      try {
+        await updateData("orders", no, { status: sel.value });
+        showMsg("listMsg", `已更新 ${no} 狀態為 ${STATUS_MAP[sel.value].label}`, "ok");
+        await loadOrders();
+      } catch (err) {
+        showMsg("listMsg", errorText(err), "err");
+      }
+    };
+  });
+  document.querySelectorAll("[data-del]").forEach(b => {
+    b.onclick = async () => {
+      const no = b.dataset.del;
+      if (!confirm(`確定要刪除訂單 ${no}？刪除後無法復原。`)) return;
+      try {
+        await deleteData("orders", no);
+        showMsg("listMsg", "已刪除訂單 " + no, "ok");
+        if (editingOrderNo === no) resetForm();
+        await loadOrders();
+      } catch (err) {
+        showMsg("listMsg", errorText(err), "err");
+      }
+    };
+  });
+}
+
+["qStatus", "qCustomer"].forEach(id => $(id).onchange = render);
+$("qText").oninput = render;
+
+$("btnCsv").onclick = () => {
+  const head = ["訂單編號", "客戶編號", "客戶名稱", "交期", "狀態", "明細", "總金額", "備註"];
+  const rows = filteredOrders().map(o => [
+    o.orderNo || o.id, o.customerCode, o.customerName, o.deliveryDate || "",
+    (STATUS_MAP[o.status] || STATUS_MAP.draft).label,
+    (o.items || []).map(i => `${i.code}(${i.name})x${i.qty}@${i.price}`).join(" / "),
+    o.totalAmount || 0, o.note || ""
+  ]);
+  const csv = [head, ...rows].map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `接單清單_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+};
+
+try {
+  await loadBase();
+  await loadOrders();
+} catch (err) {
+  showMsg("listMsg", errorText(err), "err");
+}
+</script>
+</body>
+</html>
