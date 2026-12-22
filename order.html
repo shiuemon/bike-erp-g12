@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>接單管理｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<!--
+=====================================================================
+  接單管理（orders.html）
+  ---------------------------------------------------------------
+  集合名稱：orders｜文件編號：訂單編號（例如 ORD-202612-001）
+  關聯集合：customers（客戶主檔）、products（產品主檔）
+  欄位：orderNo 訂單編號、customerCode 客戶編號、customerName 客戶名稱、
+        deliveryDate 交期、status 狀態（draft/confirmed/producing/shipped/closed）、
+        items 明細陣列 [{ code, name, unit, price, qty, subtotal, stock }],
+        totalAmount 總金額、note 備註
+  權限：admin、sales 可以進來；只有 admin 可以刪除
+=====================================================================
+-->
+<style>
+  .sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum button { margin: 0; text-align: left; background: var(--card); color: var(--dark); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .sum button b { display: block; font-size: 24px; color: var(--teal); }
+  .sum button.on { border: 2px solid var(--teal); background: var(--mint); }
+  .inline { display: flex; gap: 8px; align-items: flex-end; }
+  .inline input { flex: 1; }
+  .inline button { margin: 0; white-space: nowrap; }
+  .item-builder { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 10px; align-items: end; margin-bottom: 12px; }
+  @media (max-width: 760px) { .item-builder { grid-template-columns: 1fr; } }
+  td.num, th.num { text-align: right; }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 6px; background: var(--mint); color: var(--teal); white-space: nowrap; }
+  .tag.draft { background: #E5E7EB; color: #374151; }
+  .tag.producing { background: #FEF3C7; color: #92400E; }
+  .tag.shipped { background: #DBEAFE; color: #1E40AF; }
+  .tag.closed { background: #DCFCE7; color: #166534; }
+  .warn-text { color: var(--warn, #B45309); font-size: 13px; font-weight: 600; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 170px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .actions button { margin: 0; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <!-- ===== 訂單狀態統計（點一下可篩選） ===== -->
+  <div id="summary" class="sum"></div>
+
+  <!-- ===== 新增／修改訂單表單 ===== -->
+  <section class="card">
+    <h2 id="formTitle">新增訂單</h2>
+    <div class="row">
+      <div>
+        <label for="fOrderNo">訂單編號 *</label>
+        <div class="inline">
+          <input id="fOrderNo" placeholder="例如 ORD-202612-001">
+          <button id="btnAutoNo" class="secondary" type="button">自動編號</button>
+        </div>
+      </div>
+      <div>
+        <label for="fCustomer">客戶 *</label>
+        <select id="fCustomer"></select>
+      </div>
+      <div>
+        <label for="fDelivery">預計交期</label>
+        <input id="fDelivery" type="date">
+      </div>
+      <div>
+        <label for="fStatus">訂單狀態</label>
+        <select id="fStatus"></select>
+      </div>
+    </div>
+
+    <!-- 加入明細 -->
+    <div class="item-builder">
+      <div>
+        <label for="pSelect">選擇產品（帶出單價與庫存）</label>
+        <select id="pSelect"></select>
+      </div>
+      <div>
+        <label for="pPrice">單價（元）</label>
+        <input id="pPrice" type="number" min="0" step="1" value="0">
+      </div>
+      <div>
+        <label for="pQty">數量</label>
+        <input id="pQty" type="number" min="1" step="1" value="1">
+      </div>
+      <div>
+        <button id="btnAddItem" type="button">加入明細</button>
+      </div>
+    </div>
+    <p id="stockHint" class="muted"></p>
+
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th>料號</th><th>品名</th><th>單位</th><th class="num">單價</th>
+        <th class="num">數量</th><th class="num">小計</th><th>庫存提示</th><th></th>
+      </tr></thead>
+      <tbody id="itemList"></tbody>
+    </table></div>
+
+    <div class="row" style="margin-top:12px">
+      <div><label for="fNote">備註</label><input id="fNote" placeholder="例如 指定包裝、分批出貨"></div>
+    </div>
+    <p id="totalText" style="font-weight:700;margin:8px 0">訂單總金額：0 元</p>
+
+    <button id="btnSave">儲存訂單</button>
+    <button id="btnCancel" class="secondary hidden" type="button">取消修改</button>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <!-- ===== 訂單清單 ===== -->
+  <section class="card">
+    <h2>訂單清單</h2>
+    <div class="tools">
+      <div>
+        <label for="qStatus">狀態篩選</label>
+        <select id="qStatus"></select>
+      </div>
+      <div>
+        <label for="qCustomer">客戶篩選</label>
+        <select id="qCustomer"></select>
+      </div>
+      <div style="flex:1">
+        <label for="qText">搜尋（單號、客戶、料號、品名）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th>訂單編號</th><th>客戶</th><th>交期</th><th>明細摘要</th>
+        <th class="num">總金額</th><th>狀態</th><th>最後修改者</th><th>操作</th>
+      </tr></thead>
+      <tbody id="list"></tbody>
+    </table></div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, getData, updateData, deleteData,
+  showMsg, esc, errorText, hasRole
+} from "./common.js";
+
+// 1. 頁面守門員：管理者與業務可進入
+await requirePage({ roles: ["admin", "sales"] });
+
+const STATUS_MAP = {
+  draft:     { label: "草稿",   cls: "draft" },
+  confirmed: { label: "已確認", cls: "" },
+  producing: { label: "生產中", cls: "producing" },
+  shipped:   { label: "已出貨", cls: "shipped" },
+  closed:    { label: "結案",   cls: "closed" }
+};
+
+let customers = [];
+let products = [];
+let orders = [];
+let draftItems = [];
+let editingOrderNo = null;
+
+const $ = id => document.getElementById(id);
+const num = id => Number($(id).value || 0);
+
+// 2. 初始化下拉選單
+$("fStatus").innerHTML = Object.entries(STATUS_MAP)
+  .map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
+$("qStatus").innerHTML = '<option value="">全部</option>' +
+  Object.entries(STATUS_MAP).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
+
+function renderCustomerSelects() {
+  const opts = customers.map(c => `<option value="${esc(c.code)}">${esc(c.code)} - ${esc(c.name)}</option>`).join("");
+  $("fCustomer").innerHTML = '<option value="">請選擇客戶</option>' + opts;
+  $("qCustomer").innerHTML = '<option value="">全部客戶</option>' + opts;
+}
+
+function renderProductSelect() {
+  const opts = products.map(p =>
+    `<option value="${esc(p.code)}">${esc(p.code)} - ${esc(p.name)}（庫存 ${Number(p.stock || 0)}）</option>`
+  ).join("");
+  $("pSelect").innerHTML = '<option value="">請選擇產品</option>' + opts;
+  syncProductPrice();
+}
+
+function syncProductPrice() {
+  const code = $("pSelect").value;
+  const p = products.find(x => x.code === code);
+  if (!p) {
+    $("pPrice").value = 0;
+    $("stockHint").textContent = "";
+    return;
+  }
+  $("pPrice").value = Number(p.price || 0);
+  const stock = Number(p.stock || 0);
+  $("stockHint").textContent = `目前庫存：${stock.toLocaleString()} ${p.unit || "個"}，標準成本：${Number(p.stdCost || 0).toLocaleString()} 元`;
+}
+$("pSelect").onchange = syncProductPrice;
+
+// 3. 自動產生訂單編號：ORD-YYYYMM-XXX
+function nextOrderNo() {
+  const now = new Date();
+  const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const prefix = `ORD-${ym}-`;
+  const max = orders
+    .filter(o => String(o.orderNo || o.id).startsWith(prefix))
+    .map(o => parseInt(String(o.orderNo || o.id).slice(prefix.length), 10) || 0)
+    .reduce((a, b) => Math.max(a, b), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+$("btnAutoNo").onclick = () => { $("fOrderNo").value = nextOrderNo(); };
+
+// 4. 明細操作
+function renderItems() {
+  const tbody = $("itemList");
+  if (!draftItems.length) {
+    tbody.innerHTML = '<tr><td colspan="8">尚未加入產品明細</td></tr>';
+    $("totalText").textContent = "訂單總金額：0 元";
+    return;
+  }
+  let total = 0;
+  tbody.innerHTML = draftItems.map((it, idx) => {
+    const subtotal = Number(it.price || 0) * Number(it.qty || 0);
+    total += subtotal;
+    const prod = products.find(p => p.code === it.code);
+    const stock = prod ? Number(prod.stock || 0) : null;
+    const shortage = stock !== null && Number(it.qty || 0) > stock;
+    return `<tr>
+      <td>${esc(it.code)}</td>
+      <td>${esc(it.name)}</td>
+      <td>${esc(it.unit || "個")}</td>
+      <td class="num">${Number(it.price || 0).toLocaleString()}</td>
+      <td class="num">${Number(it.qty || 0).toLocaleString()}</td>
+      <td class="num">${subtotal.toLocaleString()}</td>
+      <td>${shortage ? `<span class="warn-text">庫存不足（現有 ${stock}）</span>` : "充足"}</td>
+      <td><button class="small danger" type="button" data-rm="${idx}">移除</button></td>
+    </tr>`;
+  }).join("");
+  $("totalText").textContent = `訂單總金額：${total.toLocaleString()} 元`;
+
+  tbody.querySelectorAll("[data-rm]").forEach(btn => {
+    btn.onclick = () => {
+      draftItems.splice(Number(btn.dataset.rm), 1);
+      renderItems();
+    };
+  });
+}
+
+$("btnAddItem").onclick = () => {
+  const code = $("pSelect").value;
+  const price = num("pPrice");
+  const qty = num("pQty");
+  const prod = products.find(p => p.code === code);
+  if (!prod) return showMsg("formMsg", "請先選擇產品", "err");
+  if (price < 0 || Number.isNaN(price)) return showMsg("formMsg", "單價不能為負數", "err");
+  if (!Number.isInteger(qty) || qty <= 0) return showMsg("formMsg", "數量需為大於 0 的整數", "err");
+
+  const existing = draftItems.find(x => x.code === prod.code);
+  if (existing) {
+    existing.qty += qty;
+    existing.price = price;
+  } else {
+    draftItems.push({
+      code: prod.code,
+      name: prod.name,
+      unit: prod.unit || "個",
+      price,
+      qty
+    });
+  }
+  $("formMsg").className = "msg";
+  renderItems();
+};
+
+// 5. 表單重設與儲存
+function resetForm() {
+  editingOrderNo = null;
+  draftItems = [];
+  $("formTitle").textContent = "新增訂單";
+  $("btnSave").textContent = "儲存訂單";
+  $("btnCancel").classList.add("hidden");
+  $("fOrderNo").disabled = false;
+  $("btnAutoNo").disabled = false;
+  $("fOrderNo").value = "";
+  $("fCustomer").value = "";
+  $("fDelivery").value = "";
+  $("fStatus").value = "draft";
+  $("fNote").value = "";
+  $("pSelect").value = "";
+  syncProductPrice();
+  renderItems();
+}
+$("btnCancel").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+
+$("btnSave").onclick = async () => {
+  const orderNo = $("fOrderNo").value.trim().toUpperCase();
+  const customerCode = $("fCustomer").value;
+  const cust = customers.find(c => c.code === customerCode);
+  const deliveryDate = $("fDelivery").value;
+  const status = $("fStatus").value;
+  const note = $("fNote").value.trim();
+
+  if (!orderNo) return showMsg("formMsg", "請輸入或自動產生訂單編號", "err");
+  if (!/^[A-Z0-9-]+$/.test(orderNo)) return showMsg("formMsg", "訂單編號只能用英文、數字和「-」", "err");
+  if (!cust) return showMsg("formMsg", "請選擇客戶", "err");
+  if (!draftItems.length) return showMsg("formMsg", "請至少加入一筆產品明細", "err");
+
+  const items = draftItems.map(it => ({
+    ...it,
+    subtotal: Number(it.price || 0) * Number(it.qty || 0)
+  }));
+  const totalAmount = items.reduce((sum, it) => sum + it.subtotal, 0);
+
+  const hasShortage = items.some(it => {
+    const prod = products.find(p => p.code === it.code);
+    return prod && Number(it.qty || 0) > Number(prod.stock || 0);
+  });
+  if (hasShortage && !confirm("部分明細超過現有庫存，確定要儲存訂單嗎？")) return;
+
+  try {
+    if (!editingOrderNo && await getData("orders", orderNo)) {
+      return showMsg("formMsg", `訂單編號 ${orderNo} 已存在，請換一個或按清單的「修改」`, "err");
+    }
+    await setData("orders", orderNo, {
+      orderNo,
+      customerCode: cust.code,
+      customerName: cust.name,
+      deliveryDate,
+      status,
+      items,
+      totalAmount,
+      note
+    });
+    showMsg("formMsg", (editingOrderNo ? "已修改訂單 " : "已建立訂單 ") + orderNo, "ok");
+    resetForm();
+    await loadOrders();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  }
+};
+
+function startEdit(orderNo) {
+  const o = orders.find(x => (x.orderNo || x.id) === orderNo);
+  if (!o) return;
+  editingOrderNo = orderNo;
+  draftItems = Array.isArray(o.items) ? o.items.map(it => ({ ...it })) : [];
+
+  $("formTitle").textContent = "修改訂單：" + orderNo;
+  $("btnSave").textContent = "儲存修改";
+  $("btnCancel").classList.remove("hidden");
+  $("fOrderNo").value = orderNo;
+  $("fOrderNo").disabled = true;
+  $("btnAutoNo").disabled = true;
+  $("fCustomer").value = o.customerCode || "";
+  $("fDelivery").value = o.deliveryDate || "";
+  $("fStatus").value = o.status || "draft";
+  $("fNote").value = o.note || "";
+  $("formMsg").className = "msg";
+  renderItems();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// 6. 讀取、篩選、統計與渲染
+async function loadBase() {
+  try {
+    [customers, products] = await Promise.all([
+      listData("customers", "code"),
+      listData("products", "code")
+    ]);
+    renderCustomerSelects();
+    renderProductSelect();
+    renderItems();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  }
+}
+
+async function loadOrders() {
+  try {
+    orders = await listData("orders", "orderNo");
+    orders.sort((a, b) => String(b.orderNo || b.id).localeCompare(String(a.orderNo || a.id)));
+    render();
+  } catch (err) {
+    showMsg("listMsg", errorText(err), "err");
+  }
+}
+
+function filteredOrders() {
+  const st = $("qStatus").value;
+  const cust = $("qCustomer").value;
+  const text = $("qText").value.trim().toLowerCase();
+  return orders.filter(o => {
+    const itemsText = (o.items || []).map(i => `${i.code} ${i.name}`).join(" ");
+    return (!st || (o.status || "draft") === st) &&
+      (!cust || o.customerCode === cust) &&
+      (!text || `${o.orderNo || o.id} ${o.customerCode} ${o.customerName} ${itemsText}`.toLowerCase().includes(text));
+  });
+}
+
+function render() {
+  const curStatus = $("qStatus").value;
+  $("summary").innerHTML =
+    `<button data-st="" class="${curStatus === "" ? "on" : ""}">全部訂單<b>${orders.length}</b></button>` +
+    Object.entries(STATUS_MAP).map(([k, v]) =>
+      `<button data-st="${k}" class="${curStatus === k ? "on" : ""}">${esc(v.label)}<b>${orders.filter(o => (o.status || "draft") === k).length}</b></button>`
+    ).join("");
+  document.querySelectorAll("#summary [data-st]").forEach(b => {
+    b.onclick = () => { $("qStatus").value = b.dataset.st; render(); };
+  });
+
+  const rows = filteredOrders();
+  const sumAmount = rows.reduce((s, o) => s + Number(
