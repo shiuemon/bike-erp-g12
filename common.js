@@ -33,6 +33,7 @@ export const PAGES = [
 { file: "order.html",    label: "接單",     roles: ["admin", "sales"] },
   { file: "inventory.html", label: "出入庫", roles: ["admin", "warehouse", "production"] },
   { file: "products.html",  label: "產品主檔", roles: ["admin", "production"] },
+  { file: "purchases.html", label: "採購單", roles: ["admin", "warehouse", "production"] },
   // { file: "orders.html",   label: "接單",     roles: ["admin", "sales"] },
   { file: "members.html",   label: "會員管理", roles: ["admin"] }
 ];
