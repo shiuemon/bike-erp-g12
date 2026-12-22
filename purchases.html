@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>採購／請購管理｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<!--
+=====================================================================
+  採購／請購管理（purchases.html）
+  ---------------------------------------------------------------
+  主集合：purchases｜文件編號：採購單號（例如 PO-202612-001）
+  連動集合：products（讀取低於安全庫存、驗收時回補 stock）
+            stock_logs（驗收時同步寫入入庫紀錄）
+  欄位：poNo 單號、supplier 供應商、expectedDate 預計到貨日、
+        status 狀態（draft草稿/ordered已下單/received已驗收入庫/cancelled已取消）、
+        items 明細陣列 [{ code, name, unit, price, qty, subtotal }],
+        totalAmount 總金額、receivedAt 驗收時間、note 備註
+  權限：admin、warehouse、production 可以進來；只有 admin 可以刪除
+=====================================================================
+-->
+<style>
+  .sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum button { margin: 0; text-align: left; background: var(--card); color: var(--dark); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .sum button b { display: block; font-size: 24px; color: var(--teal); }
+  .sum button.on { border: 2px solid var(--teal); background: var(--mint); }
+  .inline { display: flex; gap: 8px; align-items: flex-end; }
+  .inline input { flex: 1; }
+  .inline button { margin: 0; white-space: nowrap; }
+  .item-builder { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 10px; align-items: end; margin-bottom: 12px; }
+  @media (max-width: 760px) { .item-builder { grid-template-columns: 1fr; } }
+  td.num, th.num { text-align: right; }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 6px; background: var(--mint); color: var(--teal); white-space: nowrap; }
+  .tag.draft { background: #E5E7EB; color: #374151; }
+  .tag.ordered { background: #DBEAFE; color: #1E40AF; }
+  .tag.received { background: #DCFCE7; color: #166534; }
+  .tag.cancelled { background: #FEE2E2; color: #991B1B; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 170px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .actions button { margin: 0; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <!-- ===== 採購狀態統計 ===== -->
+  <div id="summary" class="sum"></div>
+
+  <!-- ===== 新增／修改採購單 ===== -->
+  <section class="card">
+    <h2 id="formTitle">新增採購／請購單</h2>
+    <div class="row">
+      <div>
+        <label for="fPoNo">採購單號 *</label>
+        <div class="inline">
+          <input id="fPoNo" placeholder="例如 PO-202612-001">
+          <button id="btnAutoNo" class="secondary" type="button">自動編號</button>
+        </div>
+      </div>
+      <div>
+        <label for="fSupplier">供應商 *</label>
+        <input id="fSupplier" placeholder="例如 台灣精密鋁材廠">
+      </div>
+      <div>
+        <label for="fExpected">預計到貨日</label>
+        <input id="fExpected" type="date">
+      </div>
+      <div>
+        <label for="fStatus">單據狀態</label>
+        <select id="fStatus"></select>
+      </div>
+    </div>
+
+    <!-- 加入明細 -->
+    <div class="item-builder">
+      <div>
+        <label for="pSelect">選擇產品（帶出標準成本與現有庫存）</label>
+        <select id="pSelect"></select>
+      </div>
+      <div>
+        <label for="pPrice">進貨單價（元）</label>
+        <input id="pPrice" type="number" min="0" step="1" value="0">
+      </div>
+      <div>
+        <label for="pQty">採購數量</label>
+        <input id="pQty" type="number" min="1" step="1" value="1">
+      </div>
+      <div>
+        <button id="btnAddItem" type="button">加入明細</button>
+      </div>
+    </div>
+    <p>
+      <button id="btnFillLow" class="secondary" type="button">一鍵帶入低於安全庫存品項</button>
+      <span id="lowHint" class="muted" style="margin-left:8px"></span>
+    </p>
+
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th>料號</th><th>品名</th><th>單位</th><th class="num">進貨單價</th>
+        <th class="num">數量</th><th class="num">小計</th><th></th>
+      </tr></thead>
+      <tbody id="itemList"></tbody>
+    </table></div>
+
+    <div class="row" style="margin-top:12px">
+      <div><label for="fNote">備註</label><input id="fNote" placeholder="例如 急件、附材質證明"></div>
+    </div>
+    <p id="totalText" style="font-weight:700;margin:8px 0">採購總金額：0 元</p>
+
+    <button id="btnSave">儲存採購單</button>
+    <button id="btnCancel" class="secondary hidden" type="button">取消修改</button>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <!-- ===== 採購清單 ===== -->
+  <section class="card">
+    <h2>採購單清單</h2>
+    <div class="tools">
+      <div>
+        <label for="qStatus">狀態篩選</label>
+        <select id="qStatus"></select>
+      </div>
+      <div style="flex:1">
+        <label for="qText">搜尋（單號、供應商、料號、品名）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th>採購單號</th><th>供應商</th><th>預計到貨</th><th>明細摘要</th>
+        <th class="num">總金額</th><th>狀態</th><th>操作</th>
+      </tr></thead>
+      <tbody id="list"></tbody>
+    </table></div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+</main>
+
+<script type="module">
+import {
+  requirePage, addData, setData, listData, getData, updateData, deleteData,
+  showMsg, esc, errorText, hasRole
+} from "./common.js";
+
+await requirePage({ roles: ["admin", "warehouse", "production"] });
+
+const STATUS_MAP = {
+  draft:     { label: "草稿／請購", cls: "draft" },
+  ordered:   { label: "已下單",     cls: "ordered" },
+  received:  { label: "已驗收入庫", cls: "received" },
+  cancelled: { label: "已取消",     cls: "cancelled" }
+};
+
+let products = [];
+let purchases = [];
+let draftItems = [];
+let editingPoNo = null;
+
+const $ = id => document.getElementById(id);
+const num = id => Number($(id).value || 0);
+
+$("fStatus").innerHTML = Object.entries(STATUS_MAP)
+  .map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
+$("qStatus").innerHTML = '<option value="">全部</option>' +
+  Object.entries(STATUS_MAP).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
+
+function renderProductSelect() {
+  const opts = products.map(p =>
+    `<option value="${esc(p.code)}">${esc(p.code)} - ${esc(p.name)}（現有 ${Number(p.stock || 0)}／安全 ${Number(p.safety || 0)}）</option>`
+  ).join("");
+  $("pSelect").innerHTML = '<option value="">請選擇產品</option>' + opts;
+  syncCost();
+
+  const lowCount = products.filter(p => Number(p.stock || 0) < Number(p.safety || 0)).length;
+  $("lowHint").textContent = lowCount > 0 ? `目前有 ${lowCount} 項產品低於安全庫存` : "目前無缺料品項";
+}
+
+function syncCost() {
+  const p = products.find(x => x.code === $("pSelect").value);
+  $("pPrice").value = p ? Number(p.stdCost || 0) : 0;
+}
+$("pSelect").onchange = syncCost;
+
+function nextPoNo() {
+  const now = new Date();
+  const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const prefix = `PO-${ym}-`;
+  const max = purchases
+    .filter(o => String(o.poNo || o.id).startsWith(prefix))
+    .map(o => parseInt(String(o.poNo || o.id).slice(prefix.length), 10) || 0)
+    .reduce((a, b) => Math.max(a, b), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+$("btnAutoNo").onclick = () => { $("fPoNo").value = nextPoNo(); };
+
+$("btnFillLow").onclick = () => {
+  const lows = products.filter(p => Number(p.stock || 0) < Number(p.safety || 0));
+  if (!lows.length) return showMsg("formMsg", "目前沒有低於安全庫存的品項", "ok");
+  let added = 0;
+  lows.forEach(p => {
+    const need = Math.max(1, Number(p.safety || 0) - Number(p.stock || 0));
+    const ex = draftItems.find(i => i.code === p.code);
+    if (!ex) {
+      draftItems.push({
+        code: p.code, name: p.name, unit: p.unit || "個",
+        price: Number(p.stdCost || 0), qty: need
+      });
+      added++;
+    }
+  });
+  renderItems();
+  showMsg("formMsg", added > 0 ? `已帶入 ${added} 項低於安全庫存品項` : "缺料品項已在明細中", "ok");
+};
+
+function renderItems() {
+  const tbody = $("itemList");
+  if (!draftItems.length) {
+    tbody.innerHTML = '<tr><td colspan="7">尚未加入採購明細</td></tr>';
+    $("totalText").textContent = "採購總金額：0 元";
+    return;
+  }
+  let total = 0;
+  tbody.innerHTML = draftItems.map((it, idx) => {
+    const sub = Number(it.price || 0) * Number(it.qty || 0);
+    total += sub;
+    return `<tr>
+      <td>${esc(it.code)}</td>
+      <td>${esc(it.name)}</td>
+      <td>${esc(it.unit || "個")}</td>
+      <td class="num">${Number(it.price || 0).toLocaleString()}</td>
+      <td class="num">${Number(it.qty || 0).toLocaleString()}</td>
+      <td class="num">${sub.toLocaleString()}</td>
+      <td><button class="small danger" type="button" data-rm="${idx}">移除</button></td>
+    </tr>`;
+  }).join("");
+  $("totalText").textContent = `採購總金額：${total.toLocaleString()} 元`;
+
+  tbody.querySelectorAll("[data-rm]").forEach(b => {
+    b.onclick = () => { draftItems.splice(Number(b.dataset.rm), 1); renderItems(); };
+  });
+}
+
+$("btnAddItem").onclick = () => {
+  const prod = products.find(p => p.code === $("pSelect").value);
+  const price = num("pPrice");
+  const qty = num("pQty");
+  if (!prod) return showMsg("formMsg", "請先選擇產品", "err");
+  if (price < 0 || Number.isNaN(price)) return showMsg("formMsg", "單價不能為負數", "err");
+  if (!Number.isInteger(qty) || qty <= 0) return showMsg("formMsg", "數量需為大於 0 的整數", "err");
+
+  const ex = draftItems.find(x => x.code === prod.code);
+  if (ex) { ex.qty += qty; ex.price = price; }
+  else draftItems.push({ code: prod.code, name: prod.name, unit: prod.unit || "個", price, qty });
+  $("formMsg").className = "msg";
+  renderItems();
+};
+
+function resetForm() {
+  editingPoNo = null;
+  draftItems = [];
+  $("formTitle").textContent = "新增採購／請購單";
+  $("btnSave").textContent = "儲存採購單";
+  $("btnCancel").classList.add("hidden");
+  $("fPoNo").disabled = false;
+  $("btnAutoNo").disabled = false;
+  $("fPoNo").value = "";
+  $("fSupplier").value = "";
+  $("fExpected").value = "";
+  $("fStatus").value = "draft";
+  $("fNote").value = "";
+  $("pSelect").value = "";
+  syncCost();
+  renderItems();
+}
+$("btnCancel").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+
+$("btnSave").onclick = async () => {
+  const poNo = $("fPoNo").value.trim().toUpperCase();
+  const supplier = $("fSupplier").value.trim();
+  const expectedDate = $("fExpected").value;
+  const status = $("fStatus").value;
+  const note = $("fNote").value.trim();
+
+  if (!poNo) return showMsg("formMsg", "請輸入或自動產生採購單號", "err");
+  if (!/^[A-Z0-9-]+$/.test(poNo)) return showMsg("formMsg", "單號只能用英文、數字和「-」", "err");
+  if (!supplier) return showMsg("formMsg", "請填寫供應商", "err");
+  if (!draftItems.length) return showMsg("formMsg", "請至少加入一筆明細", "err");
+
+  const items = draftItems.map(it => ({ ...it, subtotal: Number(it.price || 0) * Number(it.qty || 0) }));
+  const totalAmount = items.reduce((s, it) => s + it.subtotal, 0);
+
+  try {
+    if (!editingPoNo && await getData("purchases", poNo)) {
+      return showMsg("formMsg",
